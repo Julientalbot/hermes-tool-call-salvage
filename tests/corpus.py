@@ -64,6 +64,25 @@ LEAKS = [
         calls=[("terminal", {"command": "echo hello", "timeout": 8})],
     ),
     dict(
+        id="dsml_truncated_json", source="DeepSeek DSML, live leak 2027-01-01 (JSON stops short)",
+        text=f"<{DSML} calls>\n<{DSML} invoke name=\"tool_call\">\n"
+             f"<{DSML} parameter name=\"calls\" string=\"false\">[{{\"name\": \"work_progress\", "
+             f"\"arguments\": {{\"assignment\": \"completed\", \"found\": \"ok\"}}"
+             f"</{DSML} parameter>\n</{DSML} invoke>\n</{DSML} calls>",
+        kept="",
+        calls=[("tool_call", {"calls": [{"name": "work_progress",
+                                          "arguments": {"assignment": "completed", "found": "ok"}}]})],
+    ),
+    dict(
+        id="dsml_wrong_closer", source="DeepSeek DSML, live leak 2027-01-01 (array closed before object)",
+        text=f"<{DSML} calls>\n<{DSML} invoke name=\"tool_call\">\n"
+             f"<{DSML} parameter name=\"calls\" string=\"false\">[{{\"name\": \"work_progress\", "
+             f"\"arguments\": {{\"found\": \"ok\"}}]"
+             f"</{DSML} parameter>\n</{DSML} invoke>\n</{DSML} calls>",
+        kept="",
+        calls=[("tool_call", {"calls": [{"name": "work_progress", "arguments": {"found": "ok"}}]})],
+    ),
+    dict(
         id="invoke_bare", source="#74723, #63282 (standalone invoke)",
         text='I will search now.\n\n<invoke name="web_search">\n<parameter name="query">hermes</parameter>\n</invoke>',
         kept="I will search now.",
