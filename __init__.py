@@ -144,20 +144,35 @@ def make_execution_middleware(get: Callable[[str, Any], Any]):
         response = kwargs["next_call"](request)
         try:
             settings = read_settings(get)
-            if settings.mode != "salvage":
-                return response
             if not model_listed(settings.salvage_models, kwargs.get("model"), kwargs.get("provider")):
                 return response
-            got = salvage.salvage_chat_response(
-                response, request, bare_json=settings.bare_json, max_calls=settings.max_calls,
-                deferred_tools=settings.deferred_tools)
-            if got is None:
+            if settings.mode == "salvage":
+                got = salvage.salvage_chat_response(
+                    response, request, bare_json=settings.bare_json, max_calls=settings.max_calls,
+                    deferred_tools=settings.deferred_tools)
+                if got is not None:
+                    new_response, plan, source = got
+                    logger.warning(
+                        "tool-call-salvage: turned %d tool call(s) written as text in the %s into structured "
+                        "calls (%s: %s; model=%s).",
+                        len(plan.calls), source, "/".join(plan.formats), _names(plan.calls), kwargs.get("model"))
+                    return new_response
+            # Strip leaked markup from content here too: a reply that already carries a structured
+            # tool call (or whose call could not be made) never reaches the output hook.
+            stripped = salvage.strip_response_leak(response)
+            if stripped is None:
                 return response
-            new_response, plan, source = got
+            new_response, leak = stripped
+            message = new_response.choices[0].message
+            kept = message.content or ""
+            notice = stripped_notice(settings.stripped_notice, leak.calls)
+            if kept:
+                message.content = f"{kept}\n\n{notice}" if notice else kept
+            elif not getattr(message, "tool_calls", None):
+                message.content = settings.empty_notice or None
             logger.warning(
-                "tool-call-salvage: turned %d tool call(s) written as text in the %s into structured "
-                "calls (%s: %s; model=%s).",
-                len(plan.calls), source, "/".join(plan.formats), _names(plan.calls), kwargs.get("model"))
+                "tool-call-salvage: removed %d tool call(s) written as text from content (%s: %s; model=%s).",
+                len(leak.calls), "/".join(leak.formats), _names(leak.calls), kwargs.get("model"))
             return new_response
         except Exception:  # fail open: the provider response goes on unchanged
             logger.debug("tool-call-salvage: response not checked", exc_info=True)

@@ -131,7 +131,9 @@ def calls_from_json(value: Any) -> Optional[List[Call]]:
 # --- XML-like families -----------------------------------------------------------------------
 
 # Namespace prefix (``minimax:``, ``antml:``) or DeepSeek's DSML prefix with full-width bars.
-_PFX = r"(?:[A-Za-z][\w.-]*:|｜[A-Za-z]+｜)?"
+# DeepSeek emits the DSML prefix as a token that is followed by a space ("<｜DSML｜ invoke>"),
+# so whitespace after it is part of the prefix.
+_PFX = r"(?:[A-Za-z][\w.-]*:|｜[A-Za-z]+｜\s*)?"
 
 _FUNC_OPEN = re.compile(r'<function(?:=(?P<n1>[^>\s]+)|\s+name\s*=\s*"(?P<n2>[^"]+)")\s*>')
 _FUNC_PARAM_OPEN = re.compile(r'<parameter(?:=(?P<k1>[^>\s]+)|\s+name\s*=\s*"(?P<k2>[^"]+)")\s*>')
@@ -142,7 +144,7 @@ _INVOKE_PARAM_OPEN = re.compile(
     rf'<(?P<p>{_PFX})parameter\s+name\s*=\s*"(?P<k>[^"]+)"(?P<attrs>(?:\s+[\w-]+\s*=\s*"[^"]*")*)\s*>')
 _STRING_ATTR = re.compile(r'\bstring\s*=\s*"(true|false)"')
 
-_WRAPPER_OPEN = re.compile(rf"<(?P<tag>{_PFX}(?:tool_calls?|function_calls))>")
+_WRAPPER_OPEN = re.compile(rf"<(?P<tag>{_PFX}(?:tool_calls?|function_calls|calls))>")
 
 
 def _function_tag(text: str, i: int, strict: bool) -> Optional[Parsed]:
@@ -180,6 +182,42 @@ def _function_tag(text: str, i: int, strict: bool) -> Optional[Parsed]:
         j = end + len(_FUNC_PARAM_CLOSE)
 
 
+def _loads_closed(text: str) -> Any:
+    """``json.loads`` for DSML JSON that stops a bracket or two short (DeepSeek often omits the
+    final ``}]`` before the closing tag). ``_NOT_JSON`` when it still does not parse."""
+    stack: List[str] = []
+    out: List[str] = []
+    in_str = esc = False
+    for ch in text:
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+            out.append(ch)
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+            out.append(ch)
+        elif ch in "}]":
+            if stack and stack[-1] == ch:  # a closer that does not match the open order is dropped
+                stack.pop()
+                out.append(ch)
+        else:
+            out.append(ch)
+    fixed = "".join(out) + ('"' if in_str else "") + "".join(reversed(stack))
+    try:
+        return json.loads(fixed)
+    except ValueError:
+        return _NOT_JSON
+
+
+_NOT_JSON = object()
+
 def _invoke(text: str, i: int, strict: bool) -> Optional[Parsed]:
     """``<invoke name="NAME">`` with ``<parameter name="KEY">`` children (optional prefix)."""
     m = _INVOKE_OPEN.match(text, i)
@@ -215,7 +253,9 @@ def _invoke(text: str, i: int, strict: bool) -> Optional[Parsed]:
             try:
                 value = json.loads(value)
             except ValueError:
-                return None
+                value = _loads_closed(value)
+                if value is _NOT_JSON:
+                    return None
         args[key] = value
         j = end + len(param_close)
 
@@ -448,7 +488,7 @@ TOKEN_READERS: Tuple[Reader, ...] = (_deepseek, _kimi, _harmony, _mistral, _pyth
 TAG_OPENER = re.compile(
     r"<(?:[A-Za-z][\w.-]*:)?(?:tool_calls?|function_calls)>|<function[=\s]|<(?:[A-Za-z][\w.-]*:)?invoke\s")
 TOKEN_OPENER = re.compile(
-    r"<｜[A-Za-z]+｜(?:tool_calls?|function_calls|invoke)\b|<[｜|]tool▁calls▁begin[｜|]>"
+    r"<｜[A-Za-z]+｜\s*(?:tool_calls?|function_calls|calls|invoke)\b|<[｜|]tool▁calls▁begin[｜|]>"
     r"|<\|tool_calls_section_begin\|>|<\|start\|>assistant|<\|channel\|>|\[TOOL_CALLS\]|<\|python_tag\|>")
 
 

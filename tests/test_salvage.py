@@ -277,9 +277,32 @@ def test_a_call_salvage_declines_is_stripped_with_the_notice():
     text = 'Deleting.\n<tool_call>\n{"name": "delete_everything", "arguments": {"path": "/"}}\n</tool_call>'
     settings = {"mode": "salvage", "salvage_models": ["qwen*"]}
     response = _chat(text)
-    assert _run_middleware(settings, response) is response  # tool not offered: not converted
-    out = plugin.make_output_hook(_getter(**settings))(response_text=text)
-    assert out == "Deleting.\n\n(Not run: delete_everything. The model wrote the call as text instead of making it.)"
+    out = _run_middleware(settings, response)  # tool not offered: not converted
+    assert out is not response
+    assert out.choices[0].message.tool_calls is None
+    assert out.choices[0].message.content == (
+        "Deleting.\n\n(Not run: delete_everything. The model wrote the call as text instead of making it.)")
+
+
+def test_markup_beside_a_structured_tool_call_is_stripped_from_content():
+    text = 'Checking.\n<tool_call>\n{"name": "get_time", "arguments": {}}\n</tool_call>'
+    real = [SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name="get_time", arguments="{}"))]
+    settings = {"mode": "salvage", "salvage_models": ["qwen*"]}
+    out = _run_middleware(settings, _chat(text, tool_calls=real))
+    message = out.choices[0].message
+    assert message.tool_calls == real  # the real call is kept
+    assert message.content == (
+        "Checking.\n\n(Not run: get_time. The model wrote the call as text instead of making it.)")
+    assert "<tool_call>" not in message.content
+
+
+def test_markup_only_beside_a_structured_tool_call_leaves_no_content():
+    text = '<tool_call>\n{"name": "get_time", "arguments": {}}\n</tool_call>'
+    real = [SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name="get_time", arguments="{}"))]
+    settings = {"mode": "salvage", "salvage_models": ["qwen*"]}
+    message = _run_middleware(settings, _chat(text, tool_calls=real)).choices[0].message
+    assert message.tool_calls == real
+    assert message.content is None
 
 
 @pytest.mark.parametrize("case", FALSE_POSITIVES, ids=[c["id"] for c in FALSE_POSITIVES])
