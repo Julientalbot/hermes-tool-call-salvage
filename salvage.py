@@ -223,6 +223,30 @@ def call_id(response_id: Any, name: str, arguments: str, index: int) -> str:
     return "call_" + hashlib.sha256(seed.encode("utf-8", errors="replace")).hexdigest()[:24]
 
 
+def strip_response_leak(response: Any) -> Optional[Tuple[Any, Leak]]:
+    """``(new_response, leak)`` when a single-choice response's content ends with leaked tool-call
+    markup, else ``None``. Tool calls already on the message are kept as they are; the response,
+    choice and message are shallow copies (the provider's object is never mutated)."""
+    choices = getattr(response, "choices", None)
+    if not isinstance(choices, (list, tuple)) or len(choices) != 1:
+        return None
+    choice = choices[0]
+    message = getattr(choice, "message", None)
+    if message is None:
+        return None
+    got = strip_leak(getattr(message, "content", None))
+    if got is None:
+        return None
+    kept, leak = got
+    new_message = copy.copy(message)
+    new_message.content = kept or None
+    new_choice = copy.copy(choice)
+    new_choice.message = new_message
+    new_response = copy.copy(response)
+    new_response.choices = [new_choice]
+    return new_response, leak
+
+
 def salvage_chat_response(response: Any, request: Any, *, bare_json: bool, max_calls: int,
                           deferred_tools: bool = False) -> Optional[Tuple[Any, Plan, str]]:
     """``(new_response, plan, source)`` when a Chat Completions response carries its tool calls as
